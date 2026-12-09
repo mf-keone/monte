@@ -13,6 +13,7 @@ import {
   getRoutePath,
   resolveSiteUrl,
 } from "./og.mjs";
+import { generateLlmsFiles } from "./llms.mjs";
 
 const siteUrl = resolveSiteUrl();
 const ogPages = new Map<
@@ -189,6 +190,16 @@ const config = withMermaid({
     ogPages.clear();
     console.log(
       `Generated ${count} OpenGraph images in ${((Date.now() - startMs) / 1000).toFixed(2)}s`
+    );
+
+    const llmsResult = generateLlmsFiles({
+      srcDir: siteConfig.srcDir,
+      outDir: siteConfig.outDir,
+      siteUrl,
+      sidebar: siteConfig.site.themeConfig?.sidebar,
+    });
+    console.log(
+      `Generated llms.txt (${(llmsResult.llmsBytes / 1024).toFixed(1)} KiB) and llms-full.txt (${(llmsResult.fullBytes / 1024).toFixed(1)} KiB) for ${llmsResult.pageCount} pages`
     );
   },
   themeConfig: {
