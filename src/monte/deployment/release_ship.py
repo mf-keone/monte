@@ -64,6 +64,14 @@ def build_release_ship_plan(
     if resolved_manifest:
         build_args.extend(["--extension-manifest", resolved_manifest])
     build_args.extend(["--stage", f"{build_repo}/{STAGE_DIR}"])
+    if resolved_manifest:
+        bundle_tar = (
+            f"if [ -f {STAGE_DIR}/EXTENSION_COMMIT ]; then "
+            f"tar -czf {BUNDLE_FILE} -C {STAGE_DIR} COMMIT EXTENSION_COMMIT bin; "
+            f"else tar -czf {BUNDLE_FILE} -C {STAGE_DIR} COMMIT bin; fi"
+        )
+    else:
+        bundle_tar = f"tar -czf {BUNDLE_FILE} -C {STAGE_DIR} COMMIT bin"
     actions = [
         _ssh_action(
             build_host,
@@ -79,7 +87,7 @@ def build_release_ship_plan(
                 services_config,
                 _join_remote_commands_in_dir(
                     shlex.quote(build_repo),
-                    [f"tar -czf {BUNDLE_FILE} -C {STAGE_DIR} COMMIT bin"],
+                    [bundle_tar],
                 ),
             ),
         ),
@@ -185,8 +193,12 @@ def install_bundle_script(branch: str, upload: str = "-") -> str:
             f"for exe in {incoming}/bin/*; do",
             '  mv -f "$exe" target/release/',
             "done",
+            'ext_suffix=""',
+            f"if [ -f {incoming}/EXTENSION_COMMIT ]; then",
+            f'  ext_suffix=" (extension $(cut -c1-12 {incoming}/EXTENSION_COMMIT))"',
+            "fi",
             f"rm -rf {incoming}",
-            'echo "installed release binaries for $(git log -1 --format=\'%h %s\')"',
+            'echo "installed release binaries for $(git log -1 --format=\'%h %s\')$ext_suffix"',
         ]
     )
 

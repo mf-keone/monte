@@ -63,15 +63,32 @@ main() {
         echo "build-release.sh: refusing to stage a build of a checkout with uncommitted changes" >&2
         exit 1
     fi
+    ext_repo=
+    if [ -n "$extension_manifest" ]; then
+        ext_dir=$(dirname "$extension_manifest")
+        if git -C "$ext_dir" rev-parse --show-toplevel >/dev/null 2>&1; then
+            ext_repo=$ext_dir
+        fi
+    fi
+    if [ -n "$stage" ] && [ -n "$ext_repo" ] && {
+        [ -n "$(git -C "$ext_repo" status --porcelain --untracked-files=no)" ] ||
+            [ -n "$(git -C "$ext_repo" status --porcelain -- src Cargo.toml Cargo.lock build.rs)" ]
+    }; then
+        echo "build-release.sh: refusing to stage a build of an extension checkout with uncommitted changes ($ext_repo)" >&2
+        exit 1
+    fi
     # shellcheck disable=SC2086 # PACKAGES is a list of arguments.
     "$HOME/.cargo/bin/cargo" build --release --locked $PACKAGES --bins
     if [ -n "$extension_manifest" ]; then
         build_extension_binaries "$extension_manifest"
     fi
     if [ -n "$stage" ]; then
-        stage_binaries "$stage" "$extension_manifest"
+        stage_binaries "$stage" "$extension_manifest" "$ext_repo"
     fi
     git log -1 --format='built %h %s'
+    if [ -n "$ext_repo" ]; then
+        git -C "$ext_repo" log -1 --format='built extension %h %s'
+    fi
 }
 
 # Build extension repo binaries and atomically place them into target/release
@@ -105,6 +122,7 @@ build_extension_binaries() {
 stage_binaries() {
     stage_dir=$1
     manifest=$2
+    ext_repo=$3
     rm -rf "$stage_dir"
     mkdir -p "$stage_dir/bin"
     # shellcheck disable=SC2086
@@ -129,6 +147,9 @@ stage_binaries() {
     fi
     rm "$stage_dir/executables"
     git rev-parse HEAD >"$stage_dir/COMMIT"
+    if [ -n "$ext_repo" ]; then
+        git -C "$ext_repo" rev-parse HEAD >"$stage_dir/EXTENSION_COMMIT"
+    fi
     echo "staged $(ls "$stage_dir/bin" | wc -l) binaries in $stage_dir"
 }
 

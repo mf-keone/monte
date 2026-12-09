@@ -50,6 +50,7 @@ pub(super) fn run_live<V: LiveVenue>(
     prod_strategy_id: u64,
     settings: ShadowLiveSettings,
     output: RunOutput,
+    extension: Option<crate::ExtensionBuildInfo<'_>>,
     build: impl FnOnce(RuntimePostTradeSink) -> Result<LiveRuntime<V>, CliError>,
 ) -> Result<String, CliError> {
     install_shutdown_signal_handlers();
@@ -67,8 +68,11 @@ pub(super) fn run_live<V: LiveVenue>(
         ));
     }
 
-    let startup_line =
-        monte_core::build_info::startup_line("monte_bot", env!("MONTE_GIT_COMMIT"));
+    let startup_line = monte_core::build_info::startup_line_with_extension(
+        "monte_bot",
+        crate::MONTE_GIT_COMMIT,
+        extension,
+    );
     println!("{startup_line}");
     println!(
         "live venue={} connecting to {} subscribed to {}",

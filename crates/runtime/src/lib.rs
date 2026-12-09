@@ -43,6 +43,13 @@ use std::fs::File;
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 
+pub use monte_core::build_info::ExtensionBuildInfo;
+
+/// Short git commit hash (with `-dirty` when `crates/` or workspace manifests
+/// have uncommitted changes, or `unknown` outside a git checkout) of the
+/// `monte` repository at build time.
+pub const MONTE_GIT_COMMIT: &str = env!("MONTE_GIT_COMMIT");
+
 pub type RuntimeFilePostTradeSink =
     PostTradeLogWriter<BufWriter<File>, BufWriter<File>, BufWriter<File>>;
 pub type RuntimePostTradeSink = AsyncPostTradeSink<RuntimeFilePostTradeSink>;

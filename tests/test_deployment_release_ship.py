@@ -175,6 +175,25 @@ class ReleaseShipPlanTests(unittest.TestCase):
                 services_config=DeploymentConfig.from_dict(SERVICES),
             )
 
+    def test_packs_extension_commit_when_extension_manifest_is_set(self) -> None:
+        services = DeploymentConfig.from_dict(SERVICES)
+        build = HostDeployConfig.from_dict(
+            {"host": "build.example", "extension_manifest": "/srv/ext/Cargo.toml"}
+        )
+        target = HostDeployConfig.from_dict({"host": "prod.example"})
+
+        plan = build_release_ship_plan(
+            build_host=build,
+            target_hosts=[target],
+            services_config=services,
+            staging_token="test",
+        )
+
+        build_part, bundle_part = plan.actions[0].argv[-1].split(" && sudo -u monte", 1)
+        self.assertIn("--extension-manifest /srv/ext/Cargo.toml", _service_user_command(build_part))
+        bundle_inner = _service_user_command("sudo -u monte" + bundle_part)
+        self.assertIn("EXTENSION_COMMIT", bundle_inner)
+
     def test_main_prints_plan_and_refuses_example_configs(self) -> None:
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {"MONTE_CONTROL_REPO": tmp}):
             root = Path(tmp)
@@ -242,14 +261,18 @@ class InstallBundleScriptTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def _write_bundle(self, commit: str) -> None:
+    def _write_bundle(self, commit: str, *, extension_commit: str | None = None) -> None:
         stage = Path(self._tmp.name) / "stage"
         (stage / "bin").mkdir(parents=True, exist_ok=True)
         (stage / "COMMIT").write_text(commit + "\n")
+        if extension_commit is not None:
+            (stage / "EXTENSION_COMMIT").write_text(extension_commit + "\n")
         # A real dynamic executable, so the real ldd resolves it.
         shutil.copy(shutil.which("true"), stage / "bin" / "monte_bot")
         with tarfile.open(self.bundle, "w:gz") as tar:
             tar.add(stage / "COMMIT", "COMMIT")
+            if extension_commit is not None:
+                tar.add(stage / "EXTENSION_COMMIT", "EXTENSION_COMMIT")
             tar.add(stage / "bin", "bin")
 
     def _install(self) -> subprocess.CompletedProcess[str]:
@@ -275,12 +298,24 @@ class InstallBundleScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("installed release binaries for", result.stdout)
+        self.assertNotIn("(extension ", result.stdout)
         self.assertEqual(_git(self.checkout, "rev-parse", "HEAD"), self.second)
         installed = self._release("monte_bot")
         self.assertEqual(installed.read_bytes(), Path(shutil.which("true")).read_bytes())
         self.assertNotEqual(installed.stat().st_ino, old_inode)
         self.assertEqual(self._release("untouched").read_text(), "keep")
         self.assertFalse((self.checkout / "target" / "ship-incoming").exists())
+
+    def test_reports_extension_commit_when_present_in_bundle(self) -> None:
+        self._write_bundle(
+            self.second,
+            extension_commit="90c580339ec9347c73d2268d2ab13fd041f64fcc",
+        )
+
+        result = self._install()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("(extension 90c580339ec9)", result.stdout)
 
     def test_refuses_a_checkout_ahead_of_the_bundle(self) -> None:
         _git(self.checkout, "reset", "-q", "--hard", self.second)
@@ -364,13 +399,24 @@ class BuildReleaseStageTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def _stage(self) -> subprocess.CompletedProcess[str]:
+    def _stage(self, *extra_args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [str(self.script), "--stage", str(Path(self._tmp.name) / "stage")],
+            [str(self.script), *extra_args, "--stage", str(Path(self._tmp.name) / "stage")],
             capture_output=True,
             text=True,
             env={**os.environ, "HOME": str(self.home)},
         )
+
+    def _make_extension_repo(self) -> Path:
+        ext = Path(self._tmp.name) / "ext"
+        (ext / "src").mkdir(parents=True)
+        (ext / "src" / "lib.rs").write_text("")
+        (ext / "Cargo.toml").write_text("[package]\nname = \"ext\"\n")
+        (ext / "README.md").write_text("")
+        _git(ext, "init", "-q", "-b", "main")
+        _git(ext, "add", ".")
+        _git(ext, "commit", "-qm", "ext init")
+        return ext
 
     def test_refuses_an_untracked_file_binaries_are_built_from(self) -> None:
         (self.repo / "crates" / "scratch.rs").write_text("fn main() {}")
@@ -395,6 +441,55 @@ class BuildReleaseStageTests(unittest.TestCase):
 
         self.assertNotIn("uncommitted changes", result.stderr)
         self.assertIn("cargo reported no binaries to stage", result.stderr)
+
+    def test_refuses_dirty_extension_repo_when_staging(self) -> None:
+        ext = self._make_extension_repo()
+        (ext / "README.md").write_text("changed")
+
+        result = self._stage("--extension-manifest", str(ext / "Cargo.toml"))
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("extension checkout with uncommitted changes", result.stderr)
+
+    def test_refuses_untracked_source_file_in_extension_repo_when_staging(self) -> None:
+        ext = self._make_extension_repo()
+        (ext / "src" / "scratch.rs").write_text("pub fn x() {}")
+
+        result = self._stage("--extension-manifest", str(ext / "Cargo.toml"))
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("extension checkout with uncommitted changes", result.stderr)
+
+    def test_stages_extension_commit_and_logs_it(self) -> None:
+        ext = self._make_extension_repo()
+        (ext / "notes.txt").write_text("research")
+        fake_bin = Path(self._tmp.name) / "fake_monte_bot"
+        fake_bin.write_text("#!/bin/sh\nexit 0\n")
+        fake_bin.chmod(0o755)
+        cargo = self.home / ".cargo" / "bin" / "cargo"
+        cargo.write_text(
+            "#!/bin/sh\n"
+            'for a in "$@"; do\n'
+            '  if [ "$a" = "--message-format=json-render-diagnostics" ]; then\n'
+            f'    echo \'{{"executable":"{fake_bin}"}}\'\n'
+            "  fi\n"
+            "done\n"
+        )
+        cargo.chmod(0o755)
+
+        result = self._stage("--extension-manifest", str(ext / "Cargo.toml"))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stage_dir = Path(self._tmp.name) / "stage"
+        self.assertEqual(
+            (stage_dir / "COMMIT").read_text().strip(),
+            _git(self.repo, "rev-parse", "HEAD"),
+        )
+        self.assertEqual(
+            (stage_dir / "EXTENSION_COMMIT").read_text().strip(),
+            _git(ext, "rev-parse", "HEAD"),
+        )
+        self.assertIn("built extension ", result.stdout)
 
 
 if __name__ == "__main__":

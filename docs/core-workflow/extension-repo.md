@@ -88,6 +88,11 @@ Then wrap the three binaries in `src/bin/`:
   `monte_runtime::strategy_simulation::run_cli(env::args().skip(1), &my_signals::signal_registry())`
 - `src/bin/monte_bot.rs`: calls
   `monte_runtime::bot::run_cli(env::args().skip(1), &my_signals::signal_registry())`
+  — or `monte_runtime::bot::run_cli_with_extension(env::args().skip(1), &my_signals::signal_registry(), Some(monte_runtime::ExtensionBuildInfo::new(env!("CARGO_PKG_NAME"), EXT_GIT_COMMIT)))`
+  so `monte_bot`'s startup line (both stdout/journald and the LiveViewer strategy
+  log) stamps `ext=<name>@<hash>` alongside `monte`'s `git_commit=`. If your
+  extension repo also logs `monte`'s commit directly, read
+  `monte_runtime::MONTE_GIT_COMMIT` instead of probing `../monte` in `build.rs`.
 
 `live_viewer` and the market-data recorders do not evaluate configured Signals,
 so they do not need wrappers.
